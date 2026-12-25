@@ -50,6 +50,17 @@ class ReferenceTests(TestCase):
         self.assertEqual(x["closest_level"]["basis"], "map snapshot")
         self.assertEqual(x["closest_level"]["name"], "putWall")
 
+    def test_experimental_rank_withholds_truncated_and_stale_inputs(self):
+        self.g.update(strikes=[{"k":100,"g":1},{"k":101,"g":2},{"k":102,"g":-1}],chgPct=1)
+        self.assertNotIn("experimental_delta",m.compare("ABC"))
+        self.g["truncated"]=False
+        self.assertLess(m.compare("ABC")["experimental_delta"],0)
+        with TemporaryDirectory() as tmp:
+            row = json.loads(m.report(["ABC"],tmp,{"ABC":80}).read_text())[0]
+            self.assertLess(row["gex_research_points"],80)
+        self.q["ts"]=(T-120)*1000
+        self.assertNotIn("experimental_delta",m.compare("ABC"))
+
     def test_wrong_instrument_or_time(self):
         self.g["ticker"] = "DEF"
         self.q["ts"] = (T+10)*1000

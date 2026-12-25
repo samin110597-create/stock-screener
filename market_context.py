@@ -44,19 +44,45 @@ def _gateway():
     return None
 
 
+def _session(t):
+    from zoneinfo import ZoneInfo
+    local = datetime.fromtimestamp(t, ZoneInfo("America/New_York"))
+    d = local.date().isoformat()
+    holidays = "2026-01-01 2026-01-19 2026-02-16 2026-04-03 2026-05-25 2026-06-19 2026-07-03 2026-09-07 2026-11-26 2026-12-25 2027-01-01 2027-01-18 2027-02-15 2027-03-26 2027-05-31 2027-06-18 2027-07-05 2027-09-06 2027-11-25 2027-12-24 2028-01-17 2028-02-21 2028-04-14 2028-05-29 2028-06-19 2028-07-04 2028-09-04 2028-11-23 2028-12-25".split()
+    close = 780 if d in ("2026-11-27","2026-12-24","2027-11-26","2028-07-03","2028-11-24") else 960
+    minute = local.hour*60 + local.minute
+    if not 2026 <= local.year <= 2028 or d in holidays or local.weekday() >= 5 or not 240 <= minute < close+240:
+        return d, "CLOSED"
+    return d, "PRE" if minute < 570 else "REGULAR" if minute < close else "AFTER"
+
+
+def _imbalance(strikes):
+    seen = set()
+    net = gross = 0.
+    for r in strikes:
+        if not isinstance(r,dict) or not _positive(r.get("k")) or not _number(r.get("g")) or r["k"] in seen:
+            return None
+        seen.add(r["k"])
+        gross += abs(r["g"])
+        net += r["g"]
+    return net/gross if len(seen)>=3 and gross>0 else None
+
+
 def _quote(q, symbol, now):
     if not isinstance(q, dict) or q.get("symbol") != symbol or q.get("currency") not in ("USD", None):
         return None
     stamp, price = q.get("as_of"), q.get("price")
     if not (_positive(stamp) and _positive(price) and 0 <= now-stamp <= 7*86400):
         return None
-    return {"as_of": _iso(stamp), "price_usd": price, "provider": q.get("provider"),
-            "status": "RECENT" if now-stamp <= 90 else "OLDER"}
+    when = _session(now)
+    ok = when[1] != "CLOSED" and when == _session(stamp) and now-stamp <= (90 if when[1]=="REGULAR" else 180)
+    return {"session": _session(stamp)[1], "as_of": _iso(stamp), "price_usd": price, "provider": q.get("provider"),
+            "status": "RECENT" if ok else "OLDER"}
 
 
 def price_check(s):
     base = _gateway()
-    first = _quote(_read(base + "/v1/quote?symbol=" + s), s, time.time()) if base else None
+    first = _quote(_read(base + ("/v1/quote" if _session(time.time())[1]=="CLOSED" else "/v1/session") + "?symbol=" + s), s, time.time()) if base else None
     if first and first["status"] == "RECENT":
         return first
     for kind in ("s", "e"):
@@ -93,8 +119,12 @@ def options_check(s):
             _number(b.get("g")) and b["g"] != 0 for b in strikes)):
         return unavailable
     levels = {k: data[k] for k in ("callWall", "putWall", "flip") if _positive(data.get(k))}
-    return {"source": CREDIT, "status": "OLDER" if age > 1200 else "SNAPSHOT",
-            "coverage": "partial" if data.get("truncated") else "sampled", "session_verified": False,
+    session = _session(time.time())
+    current = age <= 1200 and session[1]=="REGULAR" and session==_session(dt.timestamp())
+    return {"source": CREDIT, "status": "SNAPSHOT" if current else "OLDER",
+            "pressure": _imbalance(strikes) if current and not data.get("truncated") else None,
+            "snapshot_change_pct": data.get("chgPct") if _number(data.get("chgPct")) else None,
+            "coverage": "partial" if data.get("truncated") else "sampled", "session_verified": current,
             "as_of": data["updated"], "map_price_usd": data["spot"], "levels_usd": levels,
             "net_gex_millions_per_one_percent": data["totalGex"]}
 
@@ -107,6 +137,11 @@ def compare(symbol):
     options = options_check(s)
     result = {"symbol": s, "quote": quote, "options": options, "checked_at": _iso(time.time()),
               "use": "Reference only. Delay may vary. Keep separate from rankings and backtests."}
+    pressure = options.get("pressure")
+    change = options.get("snapshot_change_pct")
+    if _number(pressure) and _number(change) and abs(change)<80 and quote.get("status")=="RECENT":
+        prev = options["map_price_usd"] / (1+change/100)
+        result["experimental_delta"] = -0.18*pressure*math.tanh((quote["price_usd"]/prev-1)/.01)
     levels = options.get("levels_usd")
     if levels:
         recent = quote["status"] == "RECENT" and options["status"] == "SNAPSHOT"
@@ -118,8 +153,18 @@ def compare(symbol):
     return result
 
 
-def report(symbols, directory):
+def report(symbols, directory, scores=None, scale=50):
     records = [compare(symbol) for symbol in dict.fromkeys(symbols)]
+    if scores:
+        scored = []
+        for r in records:
+            original = scores.get(r["symbol"])
+            if _number(original) and "experimental_delta" in r:
+                r["baseline_points"] = float(original)
+                r["gex_research_points"] = round(float(original)+scale*r["experimental_delta"], 3)
+                scored.append(r)
+        for rank,r in enumerate(sorted(scored,key=lambda x: -x["gex_research_points"]), 1):
+            r["experimental_rank_among_eligible"] = rank
     path = Path(directory) / datetime.now(timezone.utc).strftime("context-%Y%m%dT%H%M%S%fZ.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as out:
