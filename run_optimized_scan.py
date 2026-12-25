@@ -419,7 +419,8 @@ def main():
         if args.market_context and buy_signals:
             from market_context import report
             try:
-                checked = report([s['ticker'] for s in buy_signals[:5]], "./data/daily_scans/context")
+                checked = report([s['ticker'] for s in buy_signals[:5]], "./data/daily_scans/context",
+                                 {s["ticker"]: float(s["score"]) for s in buy_signals[:5]})
                 logger.info("Independent quote and options checks saved in %s", checked)
             except (OSError, ValueError) as exc:
                 logger.warning("Optional price comparison unavailable (%s). Scan report is unchanged.", exc)
