@@ -294,6 +294,8 @@ def main():
     parser.add_argument('--use-fmp', action='store_true', help='Use FMP for enhanced fundamentals on buy signals')
     parser.add_argument('--git-storage', action='store_true', help='Use Git-based storage for fundamentals (recommended)')
 
+    parser.add_argument('--market-context', action='store_true',
+                        help='Save separate price and options checks for up to five top buy candidates')
     args = parser.parse_args()
 
     # Presets
@@ -414,6 +416,13 @@ def main():
 
         # Report
         save_report(results, buy_signals, sell_signals, spy_analysis, breadth)
+        if args.market_context and buy_signals:
+            from market_context import report
+            try:
+                checked = report([s['ticker'] for s in buy_signals[:5]], "./data/daily_scans/context")
+                logger.info("Independent quote and options checks saved in %s", checked)
+            except (OSError, ValueError) as exc:
+                logger.warning("Optional price comparison unavailable (%s). Scan report is unchanged.", exc)
 
         # Show FMP usage if enabled
         if args.use_fmp:
